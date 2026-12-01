@@ -1,0 +1,138 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    function validText(value, maxLength) {
+      return value is string && value.size() <= maxLength;
+    }
+
+    function validNumber(value, maxValue) {
+      return value is number && value >= 0 && value <= maxValue;
+    }
+
+    function validCoordinates(latitude, longitude) {
+      return latitude is number && latitude >= -90 && latitude <= 90
+          && longitude is number && longitude >= -180 && longitude <= 180;
+    }
+
+    function validVehicle(data) {
+      return validText(data.name, 100)
+          && validNumber(data.baseFare, 100000)
+          && validNumber(data.perKm, 1000)
+          && validNumber(data.minimumFare, 100000)
+          && data.uncertaintyPercentage is number
+          && data.uncertaintyPercentage >= 0
+          && data.uncertaintyPercentage <= 1
+          && data.ratesVerified is bool
+          && data.isActive is bool;
+    }
+
+    function validRouteFare(data) {
+      return validText(data.pickupLocation, 200)
+          && validText(data.destinationLocation, 200)
+          && validCoordinates(data.pickupLatitude, data.pickupLongitude)
+          && validCoordinates(data.destinationLatitude, data.destinationLongitude)
+          && data.vehicleType in ['cng', 'rickshaw']
+          && validNumber(data.minimumFare, 100000)
+          && validNumber(data.maximumFare, 100000)
+          && data.maximumFare >= data.minimumFare
+          && data.isActive is bool
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+    }
+
+    function validSubmission(data) {
+      return validText(data.pickupLocation, 200)
+          && validText(data.destinationLocation, 200)
+          && data.vehicleType in ['cng', 'rickshaw']
+          && data.actualFare is number
+          && data.actualFare > 0
+          && data.actualFare <= 100000
+          && data.submissionDate is timestamp
+          && data.status == 'pending';
+    }
+
+    function validHistory(data) {
+      return data.userID is string
+          && validText(data.pickupLocation, 200)
+          && validText(data.destinationLocation, 200)
+          && data.vehicleType in ['cng', 'rickshaw']
+          && validNumber(data.distanceInKm, 1000)
+          && validNumber(data.estimatedMinimumFare, 100000)
+          && validNumber(data.estimatedMaximumFare, 100000)
+          && data.estimatedMaximumFare >= data.estimatedMinimumFare
+          && data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create: if signedIn()
+                    && request.auth.uid == userId
+                    && request.resource.data.uid == request.auth.uid
+                    && validText(request.resource.data.email, 254)
+                    && validText(request.resource.data.name, 100)
+                    && request.resource.data.createdAt is timestamp
+                    && !("role" in request.resource.data)
+                    && !("admin" in request.resource.data);
+      allow update: if signedIn()
+                    && request.auth.uid == userId
+                    && request.resource.data.uid == resource.data.uid
+                    && request.resource.data.email == resource.data.email
+                    && validText(request.resource.data.name, 100)
+                    && request.resource.data.createdAt == resource.data.createdAt
+                    && !("role" in request.resource.data)
+                    && !("admin" in request.resource.data);
+      allow delete: if false;
+    }
+
+    match /vehicles/{vehicleId} {
+      allow read: if signedIn();
+      allow create, update: if isAdmin() && validVehicle(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /routeFares/{routeFareId} {
+      allow read: if signedIn() && (isAdmin() || resource.data.isActive == true);
+      allow create: if isAdmin() && validRouteFare(request.resource.data);
+      allow update: if isAdmin()
+                    && validRouteFare(request.resource.data)
+                    && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isAdmin();
+    }
+
+    match /fareHistory/{fareId} {
+      allow create: if signedIn()
+                    && request.resource.data.userID == request.auth.uid
+                    && request.resource.data.id == fareId
+                    && validHistory(request.resource.data);
+      allow read: if signedIn() && resource.data.userID == request.auth.uid;
+      allow update: if signedIn()
+                    && resource.data.userID == request.auth.uid
+                    && request.resource.data.userID == resource.data.userID
+                    && request.resource.data.id == resource.data.id
+                    && validHistory(request.resource.data);
+    }
+
+    match /fareSubmissions/{submissionId} {
+      allow create: if signedIn()
+                    && request.resource.data.id == submissionId
+                    && request.resource.data.userID == request.auth.uid
+                    && validSubmission(request.resource.data);
+      allow read: if signedIn()
+                  && (isAdmin() || resource.data.userID == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
